@@ -1,0 +1,342 @@
+---
+title: "loc-ness-pub-loc02"
+author: "Kate Morkeski"
+date: "`r Sys.Date()`"
+output: html_document
+---
+## Setup
+
+```{r}
+
+library(here)
+library(lubridate)
+library(dplyr)
+library(stringr)
+library(ggplot2)
+library(readxl)
+library(readr)
+library(janitor)
+library(naniar)
+library(data.table)
+library(plotly)
+
+```
+## Provide interim updates by email and contribute drafts to teams folder
+
+## Permit data checklist
+
+## Satellite photo (couple hundred MB geotiff plus a bunch of metadata)
+
+## CTD bottle data
+
+#### Make new file. Clean up first column, remove upcast/downcast column 
+#### Check what "count" is and maybe remove 
+#### Add LISST QF (2/good), Fill empty rows with NaN, and remove raw LISST data 
+
+```{r}
+
+```
+## CTD profile data
+
+#### Recombine to 1 file with up/down as column
+#### pH electrode has not been corrected (was calibrated by ship techs)
+#### was inconsistent from profile to profile -- flag bad, questionable, uncalibrated?
+#### pH from Aquatrolls and glass electrode on CTD publish as-is (no further QC/corrections) with flag for ‘bad’/uncalibrated
+
+```{r}
+
+# https://www.ncei.noaa.gov/access/ocean-carbon-acidification-data-system/support/profile.html
+
+```
+## Drifter data
+
+#### Check QA/QC status with BL 
+#### Maybe update pH and salinity data 
+#### Combine into one big file with one "Drifter Number" column
+#### Jennie using rhodamine, location, temperature (not pH! or any other parameters). 
+#### Publish corrected data and all raw data separately for transparency?
+#### pH from Aquatrolls and glass electrode on CTD publish as-is (no further QC/corrections) with flag for ‘bad’/uncalibrated
+
+
+```{r}
+
+
+
+```
+## Deckboard incubation data
+
+#### Create new csv with simplified table 
+
+```{r}
+
+```
+## Zooplankton net tow data
+
+#### Add Lat-Long (start + end) for each tow 
+
+```{r}
+
+```
+## Underway data
+
+#### Do one final check and rename for submission
+
+```{r}
+# read in data
+# use read.csv because read_csv turns TA columns logical and empty
+uw <- read.csv("input/underway/20260529_uw_ph_discrete_corrected_both.csv")
+# use column "time" instead of "datetime_utc" to avoid midnight problems
+uw$Datetime_UTC <- as.POSIXct(uw$time, tz = "UTC", format = "%Y-%m-%d %H:%M:%S")
+
+# tidy up columns
+uw$EXPOCODE <- as.character("33LQ20250812")
+uw$Cruise_ID <- as.character("LOC02")
+
+# drop pHext_tot_spec_ph  
+# drop pHext_free_spec_ph 
+# keep pHext_tot_ph_calc 
+# drop pHext_free_ph_calc 
+
+uw <- uw |>
+  select(-datetime_utc, -time, -vrse, -RECORD, -BattV_Min, -V4) |>
+  select(-PTemp_C, -WindSpd, -WindDir, -UnCorDir, -Compass) |> # wind speed is not corrected for ship speed
+  select(-pHext_tot_spec_ph, -pHext_free_spec_ph, -pHext_free_ph_calc) |>
+  select(-Spec_pH25C, -Spec_pHSD, -Spec_ph_insituT)|>
+  rename(Latitude = latitude) |>
+  rename(Longitude = longitude) |>
+  relocate(Datetime_UTC, .before = Latitude) |>
+  relocate(EXPOCODE, .before = Datetime_UTC) |>
+  relocate(Cruise_ID, .before = Datetime_UTC) |>
+  relocate(ph_flag, .after = ph_corrected) |>
+  mutate(position_flag = case_when(is.na(Latitude) ~ 9, TRUE ~ 2)) |>
+  mutate(Oxygen_flag = case_when(is.na(oxygen_umol_kg) ~ 9, TRUE ~ 2)) |> # set to 1 (not evaluated) or 2 (good)?
+  relocate(Oxygen_flag, .after = oxygen_umol_kg) 
+
+uw$position_flag <- as.factor(uw$position_flag)
+uw$ph_flag <- as.factor(uw$ph_flag)
+
+```
+
+```{r}
+
+# check oxygen
+# currently all flagged 2, good
+ggplot(uw, aes(x = Datetime_UTC, y = oxygen_umol_kg)) +
+  geom_line() +
+  theme_minimal()
+
+# ggplot(uw, aes(x = Datetime_UTC, y = salinity), aes(y = SST_C)) +
+#   geom_line() +
+#   theme_minimal()
+
+ggplot(uw, aes(x = Datetime_UTC, y = salinity)) +
+  geom_point() +
+  theme_minimal()
+
+ggplot(uw, aes(x = Datetime_UTC, y = salinity, color = salinity_flag)) +
+  geom_point() +
+  theme_minimal()
+# TODO? set bad flag to NA? 
+
+uw$sal_diff <- uw$salinity - uw$SAL_permil
+
+ggplot(uw, aes(x = Datetime_UTC, y = sal_diff)) +
+  geom_point() +
+  theme_minimal()
+
+ggplot(uw, aes(x = Datetime_UTC, y = SST_C)) +
+  geom_point() +
+  theme_minimal()
+
+```
+
+
+```{r}
+
+# keep pHext_tot_ph_calc, rename to pH_T_insitu, pH on total scale at in situ temperature
+# Correct pH column for underway: ‘phext_tot_ph_calc’ (raw voltage corrected against bottle calculated pH from TA and DIC from underway)
+
+# use ph_flag for pHext_free_spec_ph per JR
+# Large spikes in pHext_free_spec_ph do not exist in the ph_corrected data set but are flagged bad
+# TODO confirm ok to convert these spikes to NA. they are the result of calculation
+
+ggplot(uw, aes(x = Datetime_UTC, y = ph_corrected, color = ph_flag)) +
+  geom_point() +
+  theme_minimal()
+
+ggplot(uw, aes(x = Datetime_UTC, y = pHext_tot_ph_calc, color = ph_flag)) +
+  geom_point() +
+  theme_minimal()
+
+# create flag for  pH_T_insitu, set bad measurements to NA 
+uw <- uw |>
+ mutate(pHext_tot_ph_calc = case_when(ph_flag == 4 ~ NA, TRUE ~ pHext_tot_ph_calc)) |>
+  mutate(pHext_tot_ph_calc_flag = case_when(ph_flag == 4 ~ NA, TRUE ~ 2))
+  
+ggplot(uw, aes(x = Datetime_UTC, y = pHext_tot_ph_calc, color = ph_flag)) +
+  geom_point() +
+  theme_minimal()  
+
+```
+
+
+```{r}
+
+# only met data until row 608, 2025-08-13 04:00:00. Lat/long start at row 620 2025-08-13 07:37:38
+# last row with position data is 2025-08-18 08:39:32 (121 rows with only met data at end of file)
+# TODO confirm ok to remove those met-only rows?
+
+# create decimal date for easy filtering
+uw$day <- day(uw$Datetime_UTC)
+lt <- as.POSIXlt(uw$Datetime_UTC)
+decimal_hours <- lt$hour + (lt$min / 60) + (lt$sec / 3600)
+uw$decimal_date <- day(uw$Datetime_UTC) + decimal_hours/24
+
+uw <- uw |> filter(decimal_date > 13.31778)
+uw <- uw |> filter(decimal_date < 18.36111)
+
+#uw <- uw |> slice(-(1:619))
+#check <- uw |> filter(is.na(Latitude))
+#uw <- uw |> filter(!is.na(Latitude))
+
+ggplot(uw, aes(x = Datetime_UTC, y = AirTemp, color = position_flag)) +
+  geom_point(size = 0.5) +
+  theme_minimal()
+
+ggplot(uw, aes(x = Datetime_UTC, y = temperature, color = position_flag)) +
+  geom_point(size = 0.5) +
+  theme_minimal()
+
+ggplot(uw, aes(x = Longitude, y = Latitude, color = temperature)) +
+  geom_point(size = 0.5) +
+  theme_minimal()
+
+# examine gaps in GPS data at 9:42 and 9:43 on 14 Aug
+# ship track is not curving at the missing section, so seems fine to interpolate
+rho_check1 <- uw |> filter(decimal_date > 14.38 & decimal_date < 14.44)
+
+ggplot(rho_check1, aes(x = Longitude, y = Latitude, color = rho_ppb)) +
+  geom_point(size = 0.5) +
+  theme_minimal()
+
+ggplot(rho_check1, aes(x = decimal_date, y = rho_ppb, color = position_flag)) + 
+  #geom_line() +
+  geom_point() + scale_fill_discrete()+
+  theme_minimal()
+
+
+# TODO: have one rhodamine column for raw and one column for corrected (for temperature and ph corrections of rhodamine)
+
+
+  
+# shawnee and amanda submitting paper in december?
+
+  # could add variables to the published data set as they become ready
+  # submit synthesis paper before engineering paper is published
+
+```
+```{r}
+# check salinity after cropping file
+
+ggplot(uw, aes(x = Datetime_UTC, y = salinity, color = salinity_flag)) +
+  geom_point() +
+  theme_minimal()
+
+sst <- ggplot(uw, aes(x = Datetime_UTC, y = temperature, color = temperature_flag)) +
+  geom_point() +
+  theme_minimal()
+ggplotly(sst)
+# TODO: set flag 4 values to NA?
+
+```
+
+```{r}
+
+# round columns
+uw <- uw |>
+  mutate(Latitude = round(Latitude, 4)) |>
+  mutate(Longitude = round(Longitude, 4)) |>
+  mutate(temperature = round(temperature, 3)) |>
+  mutate(SST_C = round(SST_C, 3)) |>
+  mutate(salinity = round(salinity, 4)) |>
+  mutate(SAL_permil = round(SAL_permil, 4)) |>
+  mutate(rho_ppb = round(rho_ppb, 2)) |> # TODO: confirm this!
+  mutate(ph_corrected = round(ph_corrected, 4)) |> 
+  mutate(pHext_tot_ph_calc = round(pHext_tot_ph_calc, 4))
+ 
+# https://www.ncei.noaa.gov/access/ocean-carbon-acidification-data-system/support/underway.html  
+
+# apply OCADS column names
+uw <- uw |>  
+  rename(SST_ITS90 = temperature) |> #SST_ITS90
+  rename(SST_flag = temperature_flag) |>
+  rename(SSS_PSS78 = salinity) |> #SSS_PSS78
+  rename(SSS_flag = salinity_flag) |>
+  rename(Rhodamine = rho_ppb) |>
+  rename(Rhodamine_flag = rho_flag) |>
+  rename(Oxygen = oxygen_umol_kg) |>
+  rename(Oxygen_flag = Oxygen_flag) |>
+  rename(TA_sensor = ta_hydrofia) |>
+  rename(TA_sensor_flag = ta_hydrofia_flag) |>
+  rename(TA_bottle = ta_discrete) |>
+  rename(TA_bottle_flag = ta_discrete_flag) |>
+  rename(DIC_umol_kg = dic_discrete) |>
+  rename(DIC_flag = dic_discrete_flag) |>
+  rename(pH_free = ph_corrected) |>
+  rename(pH_free_flag = ph_flag) |>
+  rename(pH_T_insitu = pHext_tot_ph_calc) |>
+  rename(pH_flag = pHext_tot_ph_calc_flag) 
+
+# rename CO2 columns
+uw <- uw |>  
+   rename(xCO2_EQU = xCO2_EQU_ppm) |>
+   rename(xCO2_ATM = xCO2_ATM_ppm) |>
+   rename(xCO2_ATM_interpolated = xCO2_ATM_interpolated_ppm) |>
+   rename(Pressure_EQU = PRES_EQU_hPa) |>
+   rename(Pressure_ATM = PRES_ATM_SSP_hPa) |>
+   rename(Temperature_EQU_ITS90 = TEMP_EQU_C) |>
+   rename(SST_interpolated = SST_C) |>
+   rename(SSS_interpolated = SAL_permil) |>
+   rename(fCO2_SW_SST = fCO2_SW_SST_uatm) |>
+   rename(fCO2_ATM_interpolated = fCO2_ATM_interpolated_uatm) |>
+   rename(dfCO2 = dfCO2_uatm) |>
+   rename(CO2_flag = WOCE_QC_FLAG) |>
+   rename(CO2_subflag = QC_SUBFLAG)
+  
+uw$Depth <- as.numeric(1.52)
+
+```
+
+```{r}
+
+headers <- c('EXPOCODE', 'Cruise_ID', 'Datetime_UTC', 'Latitude', 'Longitude','position_flag','Depth', 'SST_ITS90', 'SST_flag', 'SSS_PSS78', 'SSS_flag', 'Oxygen', 'Oxygen_flag','Rhodamine', 'Rhodamine_flag', 'pH_free', 'pH_T_insitu', 'pH_flag','TA_sensor', 'TA_sensor_flag', 'TA_bottle', 'TA_bottle_flag', 'DIC_umol_kg', 'DIC_flag','xCO2_EQU', 'xCO2_ATM', 'xCO2_ATM_interpolated', 'Pressure_EQU', 'Pressure_ATM', 'Temperature_EQU_ITS90', 'fCO2_SW_SST', 'fCO2_ATM_interpolated', 'dfCO2', 'CO2_flag', 'CO2_subflag','RelHumid','AirTemp','BaroPress')
+
+uw <- uw[, headers]
+
+units <- c("NA", "NA", "[yyyy-mm-dd hh:mm:ss]", "decimalDegree", "decimalDegree", "NA", "meter", "degreeCelsius", "NA", 
+"PSS78", "NA", "micromolePerKilogram", "NA", "microgramPerKilogram", "NA", "NA","NA","NA","micromolePerKilogram", "NA", "micromolePerKilogram", "NA", "micromolePerKilogram", "NA","microatmosphere", "microatmosphere", "microatmosphere", "hectopascal", "hectopascal", "degreeCelsius", "microatmosphere", "microatmosphere","microatmosphere", "NA", "NA", "percent", "degreeCelsius", "hectopascal")
+
+meta <- cbind(headers, units)
+
+write.csv(uw, here('output','LOC-02_underway.csv'), row.names=FALSE)
+write.csv(meta, here('output','LOC-02_underway_headers.csv'), row.names=FALSE)
+
+# TODO: confirm authors
+# paper authors: Adam V. Subhas, Jennie E. Rheuban, Zhaohui Aleck Wang, Daniel C. McCorkle, Anna P. M. Michel, Lukas Marx, Chloe L. Dean, Kate Morkeski, Matthew G. Hayden, Mary Burkitt-Gray, Francis Elder, Yiming Guo, Heather H. Kim, Ke Chen
+# authors last first, initials: Subhas, A. V, Rheuban, J. E., Wang, Z. A., McCorkle, D. C., Michel, A. P. M., Marx, L., Dean, C. L., Morkeski, K., Hayden, M. G., Burkitt-Gray, M., Elder, F., Guo, Y., Kim, H. H., Chen, K.
+
+writeLines(c("# Expocode: 33LQ20250812", "# Vessel name: Connecticut", "# PIs: A. V. Subhas; J. E. Rheuban; Z. A. Wang; D. C. McCorkle; A. P. M. Michel; L. Marx; C. L. Dean; K. Morkeski; M. G. Hayden; M. Burkitt-Gray; F. Elder; Y. Guo; H. H. Kim; K. Chen", "# Org: Woods Hole Oceanographic Institution", "# Vessel type: Ship", "# Suggested QC: B", "EXPOCODE, Cruise_ID, Datetime_UTC, Latitude, Longitude,position_flag,Depth, SST_ITS90, SST_flag, SSS_PSS78, SSS_flag, Oxygen, Oxygen_flag, Rhodamine, Rhodamine_flag, pH_free, pH_T_insitu, pH_flag,TA_sensor, TA_sensor_flag, TA_bottle, TA_bottle_flag, DIC_umol_kg, DIC_flag,xCO2_EQU, xCO2_ATM, xCO2_ATM_interpolated, Pressure_EQU, Pressure_ATM, Temperature_EQU_ITS90, fCO2_SW_SST, fCO2_ATM_interpolated, dfCO2, CO2_flag, CO2_subflag, RelHumid, AirTemp, BaroPress","NA, NA, [yyyy-mm-dd hh:mm:ss], decimalDegree, decimalDegree, NA, meter, degreeCelsius, NA, PSS78, NA, micromolePerKilogram, NA, microgramPerKilogram, NA, NA, NA, NA, micromolePerKilogram, NA, micromolePerKilogram, NA, micromolePerKilogram, NA, microatmosphere, microatmosphere, microatmosphere, hectopascal, hectopascal, degreeCelsius, microatmosphere, microatmosphere, microatmosphere, NA, NA, percent, degreeCelsius, hectopascal"), here('output','LOC-02_underway_with_meta.txt'))
+write.table(uw, here('output','LOC-02_underway_with_meta.txt'), col.names = FALSE, row.names=FALSE, append=TRUE, sep = ", ")
+
+```
+
+
+
+
+
+
+
+
+
+
+
